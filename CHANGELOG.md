@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-11-30
 
 ### Fixed
 
 - Payout lists: `build()` now claims the commissions atomically and checks how many rows it got. When a concurrent run listed them first, no phantom payout with the full amount is created (it was paid twice through the CSV before).
+- Payout lists: the amount is summed again after the claim. A partial refund between reading the rows and claiming them is taken into account: the payout is corrected, or dissolved when nothing (or less than the minimum) is left.
+- Payouts held back (nothing payable, below the minimum, partner missing or rejected) are logged with the partner, the amount and the reason.
 - Cancelling a commission by hand no longer touches a claw-back row. The Control Panel reports "nothing cancelled" instead of a false success when a cancel changed nothing.
 - `affiliates:book` no longer books a refunded or charged-back payment.
 - A refund or chargeback that could not be applied is logged with the payment id, the event and the full exception. New `affiliates:book {payment} --reverse` catches up what the listener missed.
@@ -12,7 +14,19 @@
 - A plan switch without a findable first payment is logged with the payment and the subscription. It still earns no commission.
 - The payout CSV answers 404 for an unknown payout id, instead of an empty file. A payout whose partner is missing is logged.
 - A rejected or suspended partner who applies again gets an error message, not "application pending". An invitation says whether it expired, was sent to another address, or the account already has a partner access.
+- A partner mail that does not go out (invitation, approval, status change) is logged with the partner id, without the address. The Control Panel shows an error instead of a success message.
 - A partner moment the webhook manager has no trigger for is logged with the trigger name.
+- A consent check that throws is logged. No cookie is set for that visit, as before.
+
+### Changed
+
+- `affiliates:book` on a part-refunded payment books the full commission first and then reverses the refunded share, so the ledger matches the payment.
+- `Ledger::cancel()` returns `bool`: `false` when nothing was cancelled (a claw-back row, or a commission already reversed). It returned nothing before.
+
+### Upgrading
+
+- No migration, no new config key. The Control-Panel bundle is unchanged (no change under `resources/js`, no `dist`). New translation keys in `resources/lang/de` and `resources/lang/en` (`cp.php`, `messages.php`).
+- Minor, not patch: `affiliates:book --reverse` is a new option, and three existing behaviours change for callers. `affiliates:book` on a refunded or charged-back payment now exits with `FAILURE` and books nothing. The payout CSV route answers 404 for an unknown payout id. `Ledger::cancel()` returns `bool`.
 
 ## 0.2.2 — 2026-11-16
 
