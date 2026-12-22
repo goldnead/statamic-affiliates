@@ -32,7 +32,7 @@ function shippedAndPaid($test): Payment
 function refundLine(Payment $payment, ?string $kind, int $cent): void
 {
     $lines = $kind === null ? null : [[
-        'payment_item_id' => $payment->items()->where('kind', $kind)->value('id'), 'quantity' => 1, 'amount_cent' => $cent,
+        'payment_item_id' => $payment->items()->where('kind', $kind)->orderBy('id')->value('id'), 'quantity' => 1, 'amount_cent' => $cent,
     ]];
 
     DB::table('payment_refunds')->insert([
