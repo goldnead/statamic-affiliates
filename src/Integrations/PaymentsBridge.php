@@ -166,20 +166,43 @@ class PaymentsBridge
      * charge takes no commission back, refunded goods take back their full
      * share. A refund without lines (made at the provider) is spread evenly.
      *
-     * @return array{int, int}
+     * Keyed as {@see Ledger::reverse()} names its arguments. Nothing is rounded
+     * here: the ledger rounds once, on the commission.
+     *
+     * @return array{paymentAmountCent: int, refundedCent: int|float, lines?: array<int, array{product: string, kind: string, total_cent: int, share: float}>}
      */
     public static function goodsRefund(Model $payment, int $refunded): array
     {
         $amount = (int) $payment->getAttribute('amount_cent');
         $goods = self::goodsCent($payment);
-        $shipping = self::shippingItems($payment)->modelKeys();
+        $assigned = $refunded >= $amount || $goods <= 0 ? [] : self::assignedRefunds($payment);
+        $total = array_sum($assigned);
 
-        if ($shipping === [] || $goods <= 0 || $refunded >= $amount) {
-            return $goods > 0 ? [$goods, min($goods, $refunded)] : [$amount, $refunded];
+        if ($total === 0) {
+            return ['paymentAmountCent' => $amount, 'refundedCent' => $refunded];
         }
 
-        $onGoods = $onShipping = 0;
+        // What no line claims falls on what the lines have left over.
+        $rest = $total >= $amount ? 0 : max(0, $refunded - $total) / ($amount - $total);
+        $given = fn (int $paid, int $own): float => min($paid, $own + $rest * max(0, $paid - $own));
 
+        $lines = [];
+
+        foreach (self::sale($payment)->lines as $line) {
+            if ($line['id'] !== null && $line['total_cent'] > 0) {
+                $lines[$line['id']] = [...$line, 'share' => $given($line['total_cent'], $assigned[$line['id']] ?? 0) / $line['total_cent']];
+            }
+        }
+
+        $onShipping = array_sum(array_intersect_key($assigned, array_flip(self::shippingItems($payment)->modelKeys())));
+
+        return ['paymentAmountCent' => $goods, 'refundedCent' => $given($goods, $total - $onShipping), 'lines' => $lines];
+    }
+
+    /** @return array<int, int> refunded cent per payment item, as far as payments knows */
+    protected static function assignedRefunds(Model $payment): array
+    {
+        $assigned = [];
         $connection = $payment->getConnection();
 
         // The columns arrived with payments 1.33, the same release as shipping.
@@ -189,24 +212,13 @@ class PaymentsBridge
 
             foreach ($rows as $json) {
                 foreach (json_decode((string) $json, true, flags: JSON_THROW_ON_ERROR) as $line) {
-                    in_array((int) $line['payment_item_id'], $shipping, true)
-                        ? $onShipping += (int) $line['amount_cent']
-                        : $onGoods += (int) $line['amount_cent'];
+                    $id = (int) $line['payment_item_id'];
+                    $assigned[$id] = ($assigned[$id] ?? 0) + (int) $line['amount_cent'];
                 }
             }
         }
 
-        $assigned = $onGoods + $onShipping;
-
-        // Nothing assigned: the plain share, not rounded twice.
-        if ($assigned === 0 || $assigned >= $amount) {
-            return $assigned === 0 ? [$amount, $refunded] : [$goods, min($goods, $onGoods)];
-        }
-
-        // The rest falls on what the assigned lines have left over.
-        $rest = max(0, $refunded - $assigned) * max(0, $goods - $onGoods) / ($amount - $assigned);
-
-        return [$goods, min($goods, $onGoods + (int) round($rest))];
+        return $assigned;
     }
 
     /** @return Collection<int, Model> */
