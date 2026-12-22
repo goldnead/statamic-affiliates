@@ -23,6 +23,7 @@ use Illuminate\Support\Carbon;
  * @property Carbon|null $starts_on
  * @property Carbon|null $ends_on
  * @property bool $active
+ * @property Carbon|null $updated_at
  */
 class JvContract extends Model
 {

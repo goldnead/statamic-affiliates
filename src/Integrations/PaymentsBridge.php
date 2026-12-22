@@ -2,12 +2,14 @@
 
 namespace Goldnead\Affiliates\Integrations;
 
+use Goldnead\Affiliates\Models\Commission;
 use Goldnead\Affiliates\Support\Attribution;
 use Goldnead\Affiliates\Support\Ledger;
 use Goldnead\Affiliates\Support\Sale;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -33,6 +35,9 @@ class PaymentsBridge
     public const PAID = '\Goldnead\StatamicPayments\Events\PaymentPaid';
 
     public const REFUNDED = '\Goldnead\StatamicPayments\Events\PaymentRefunded';
+
+    /** Since payments 1.33. */
+    public const REFUND_REVERSED = '\Goldnead\StatamicPayments\Events\RefundReversed';
 
     public const CHARGED_BACK = '\Goldnead\StatamicPayments\Events\PaymentChargedBack';
 
@@ -72,7 +77,7 @@ class PaymentsBridge
         }
 
         try {
-            app(Ledger::class)->book(self::sale($payment));
+            self::book($payment);
         } catch (Throwable $e) {
             Log::error('statamic-affiliates: a paid payment could not be booked; run affiliates:book to retry.', [
                 'payment_id' => $payment->getKey(),
@@ -80,6 +85,72 @@ class PaymentsBridge
                 'exception' => $e,
             ]);
         }
+    }
+
+    /**
+     * Book a paid payment as it is now, less what is refunded already. Both or
+     * neither: a commission is never left in full because the second step
+     * failed. The partner is told after the commit.
+     *
+     * A payment refunded in full is booked too, at zero. Should that refund
+     * fail, PaymentPaid does not come again, but the row can be restored.
+     *
+     * @return list<Commission> the rows booked now
+     */
+    public static function book(Model $payment): array
+    {
+        return DB::transaction(function () use ($payment): array {
+            $fresh = self::locked($payment);
+
+            return app(Ledger::class)->book(self::sale($fresh), fn (array $new) => self::settle($fresh, $new));
+        });
+    }
+
+    /**
+     * Take back what is refunded by now. A refund that came in before the
+     * booking found no commission, so {@see book()} calls this as well.
+     * Applying it again changes nothing.
+     *
+     * @param  list<int>  $unannounced  commissions booked in this transaction
+     */
+    public static function settle(Model $payment, array $unannounced = []): void
+    {
+        DB::transaction(function () use ($payment, $unannounced): void {
+            $fresh = self::locked($payment);
+            $given = self::given($fresh);
+
+            if ($given > 0) {
+                app(Ledger::class)->reverse(
+                    (int) $fresh->getKey(),
+                    ...self::goodsRefund($fresh, $given),
+                    reason: $fresh->getAttribute('charged_back_at') !== null ? 'chargeback' : 'refund',
+                    unannounced: $unannounced,
+                );
+            }
+        });
+    }
+
+    /**
+     * The payment as it is now, held until the transaction ends. Payments takes
+     * the same lock to book a refund, so none can come in between. Always the
+     * payment first, then its commissions.
+     */
+    public static function locked(Model $payment): Model
+    {
+        return $payment->newQuery()->lockForUpdate()->findOrFail($payment->getKey());
+    }
+
+    /** What went back to the buyer: everything after a chargeback. */
+    public static function given(Model $payment): int
+    {
+        return (int) $payment->getAttribute($payment->getAttribute('charged_back_at') !== null ? 'amount_cent' : 'refunded_cent');
+    }
+
+    /** Such a payment earns nothing: the money has been given back. */
+    public static function refundedInFull(Model $payment): bool
+    {
+        return $payment->getAttribute('charged_back_at') !== null
+            || (self::given($payment) > 0 && self::given($payment) >= (int) $payment->getAttribute('amount_cent'));
     }
 
     public static function refunded(object $event): void
@@ -101,6 +172,30 @@ class PaymentsBridge
             Log::error('statamic-affiliates: a refund could not be applied to the commissions; run affiliates:book --reverse to catch up.', [
                 'payment_id' => $payment->getKey(),
                 'event' => 'refund',
+                'exception' => $e,
+            ]);
+        }
+    }
+
+    /** A booked refund failed at the provider: the money never went back. */
+    public static function refundReversed(object $event): void
+    {
+        $payment = $event->payment ?? null;
+
+        // Charged back: the money is gone anyway, whatever became of the refund.
+        if (! $payment instanceof Model || $payment->getAttribute('charged_back_at') !== null) {
+            return;
+        }
+
+        try {
+            app(Ledger::class)->restore(
+                (int) $payment->getKey(),
+                ...self::goodsRefund($payment, (int) $payment->getAttribute('refunded_cent')),
+            );
+        } catch (Throwable $e) {
+            Log::error('statamic-affiliates: a failed refund could not be given back to the commissions; run affiliates:book --reverse to catch up.', [
+                'payment_id' => $payment->getKey(),
+                'event' => 'refund_reversed',
                 'exception' => $e,
             ]);
         }

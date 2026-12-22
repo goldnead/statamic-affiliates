@@ -109,6 +109,7 @@ return [
     'kind_upsell' => 'Upsell',
     'kind_jv' => 'JV-Anteil',
     'kind_clawback' => 'Rückforderung',
+    'kind_credit' => 'Gutschrift',
 
     'method_bank' => 'Überweisung',
     'method_paypal' => 'PayPal',

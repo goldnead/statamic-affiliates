@@ -22,7 +22,7 @@ class CommissionEarnedMail extends Mailable
     {
         return new Envelope(
             subject: __('affiliates::mail.commission_subject', [
-                'amount' => Money::format($this->commission->amount_cent, $this->commission->currency),
+                'amount' => Money::format($this->commission->payableCent(), $this->commission->currency),
             ]),
         );
     }
@@ -37,7 +37,7 @@ class CommissionEarnedMail extends Mailable
             with: [
                 'partner' => $this->partner,
                 'commission' => $this->commission,
-                'amount' => Money::format($this->commission->amount_cent, $this->commission->currency),
+                'amount' => Money::format($this->commission->payableCent(), $this->commission->currency),
                 'kind' => __('affiliates::cp.kind_'.$this->commission->kind),
                 'available' => $this->commission->available_at?->locale(app()->getLocale())->isoFormat('LL'),
                 'pending' => $this->commission->status === Commission::STATUS_PENDING,

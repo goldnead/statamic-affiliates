@@ -16,6 +16,8 @@ use Goldnead\Affiliates\Models\Commission;
 use Goldnead\Affiliates\Models\Referral;
 use Goldnead\Affiliates\Tests\WebhookManagerTestCase;
 use Goldnead\StatamicPayments\Events\PaymentRefunded;
+use Goldnead\StatamicPayments\Events\RefundReversed;
+use Goldnead\StatamicPayments\Support\Refunds;
 use Goldnead\WebhookManager\Domain\OutboundWebhook\Models\OutboundWebhook;
 use Goldnead\WebhookManager\Events\TriggerDetected;
 use Goldnead\WebhookManager\Facades\WebhookManager;
@@ -239,6 +241,31 @@ it('gives the same moment told twice the same event_id, and a further reversal a
         ->and($reversed[0])->toBe($reversed[1])
         ->and($reversed[2])->not->toBe($reversed[0]);
 });
+
+it('tells receivers about a sale refunded before its booking only once it earns something', function (int $cent, array $before, array $after) {
+    class_exists(RefundReversed::class) || $this->markTestSkipped('payments before 1.33 has no RefundReversed');
+
+    $told = [];
+    Event::listen(TriggerDetected::class, function (TriggerDetected $d) use (&$told): void {
+        $c = $d->trigger->payload['commission'];
+        $told[] = [$d->trigger->triggerHandle, $c['amount_cent'], $c['reversed_cent'], $c['reason']];
+    });
+
+    $payment = $this->makePayment();
+    Referral::query()->create(['partner_id' => $this->makePartner()->id, 'payment_id' => $payment->id, 'source' => 'link']);
+    app(Refunds::class)->record($payment->fresh(), $cent, 're_1');
+    $this->pay($payment);
+    expect($told)->toBe($before);
+
+    app(Refunds::class)->releaseFailed($payment->fresh(), ['id' => 're_1', 'amount' => $cent]);
+    expect($told)->toBe([...$before, ...$after]);
+})->with([
+    'part refund' => [5000, [
+        ['affiliates.commission_earned', 3000, 1500, 'refund'],
+        ['affiliates.commission_reversed', 3000, 1500, 'refund'],
+    ], []],
+    'full refund' => [10000, [], [['affiliates.commission_earned', 3000, 0, null]]],
+]);
 
 it('never lets a failing manager cost the commission', function () {
     Event::listen(TriggerDetected::class, fn () => throw new RuntimeException('manager down'));

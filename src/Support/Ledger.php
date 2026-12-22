@@ -2,18 +2,22 @@
 
 namespace Goldnead\Affiliates\Support;
 
+use Closure;
 use Goldnead\Affiliates\Events\CommissionEarned;
 use Goldnead\Affiliates\Events\CommissionReversed;
+use Goldnead\Affiliates\Integrations\PaymentsBridge;
 use Goldnead\Affiliates\Models\Commission;
 use Goldnead\Affiliates\Models\JvContract;
 use Goldnead\Affiliates\Models\Partner;
 use Goldnead\Affiliates\Models\Payout;
 use Goldnead\Affiliates\Models\Rate;
 use Goldnead\Affiliates\Models\Referral;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * Books, reverses and releases commissions.
@@ -29,9 +33,14 @@ class Ledger
      * Everything a paid sale earns: the referring partner's commission and
      * every joint venture that covers it.
      *
+     * `$settle` gets the ids of the new rows and takes back what was refunded
+     * before this booking. It runs before anybody is told, so the partner reads
+     * what is left. Call it in one transaction with the booking.
+     *
+     * @param  (Closure(list<int>): void)|null  $settle
      * @return list<Commission> the rows booked now
      */
-    public function book(Sale $sale): array
+    public function book(Sale $sale, ?Closure $settle = null): array
     {
         $booked = [];
         $jvPartners = [];
@@ -88,22 +97,59 @@ class Ledger
             }
         }
 
+        if ($settle !== null) {
+            $settle(array_map(fn (Commission $c) => (int) $c->getKey(), $booked));
+        }
+
         foreach ($booked as $commission) {
-            CommissionEarned::dispatch($commission);
+            $this->announce($commission->refresh());
         }
 
         return $booked;
     }
 
     /**
+     * Tell the partner and the receivers about a commission, once it is
+     * committed: a mail must not hold the payment's lock, nor go out for a
+     * booking that is rolled back. Nothing is said about one that earns nothing.
+     *
+     * Never throws. After a failed refund this runs at the end of payments' own
+     * transaction, where nobody here could catch it any more.
+     */
+    protected function announce(Commission $commission): void
+    {
+        if ($commission->payableCent() <= 0) {
+            return;
+        }
+
+        DB::afterCommit(function () use ($commission): void {
+            try {
+                CommissionEarned::dispatch($commission);
+
+                if ($commission->reversed_cent > 0) {
+                    CommissionReversed::dispatch($commission);
+                }
+            } catch (Throwable $e) {
+                Log::error('statamic-affiliates: a commission is booked, but a listener failed when it was announced.', [
+                    'payment_id' => $commission->payment_id,
+                    'commission_id' => $commission->getKey(),
+                    'exception' => $e,
+                ]);
+            }
+        });
+    }
+
+    /**
      * Take back what a refund or chargeback undid. `$refundedCent` is the
      * running total refunded on the payment, so applying the same refund twice
      * changes nothing. `$lines` says how much of each payment item went back,
-     * where that is known.
+     * where that is known. `$unannounced` are rows booked in this transaction:
+     * {@see book()} tells about them afterwards.
      *
      * @param  array<int, array{product: string, kind: string, total_cent: int, share: float}>  $lines
+     * @param  list<int>  $unannounced
      */
-    public function reverse(int $paymentId, int $paymentAmountCent, int|float $refundedCent, string $reason, array $lines = []): void
+    public function reverse(int $paymentId, int $paymentAmountCent, int|float $refundedCent, string $reason, array $lines = [], array $unannounced = []): void
     {
         if ($paymentAmountCent <= 0) {
             return;
@@ -129,7 +175,9 @@ class Ledger
             $own = $share >= 1 ? 1 : $this->refundedShare($commission, $share, $lines);
             $target = (int) round($commission->amount_cent * $own);
 
-            DB::transaction(function () use ($commission, $target, $own, $reason): void {
+            $new = in_array((int) $commission->getKey(), $unannounced, true);
+
+            DB::transaction(function () use ($commission, $target, $own, $reason, $new): void {
                 $fresh = Commission::query()->acrossBrands()->lockForUpdate()->find($commission->getKey());
 
                 if ($fresh === null) {
@@ -152,15 +200,111 @@ class Ledger
                     'reversed_cent' => min($fresh->amount_cent, $target),
                     'status' => $full ? Commission::STATUS_REVERSED : $fresh->status,
                     'reversed_at' => now(),
-                    'reason' => $reason,
+                    // Nobody heard of it yet; restore() announces it if it earns after all.
+                    'reason' => $new && $full && $reason === 'refund' ? Commission::REASON_UNANNOUNCED : $reason,
                 ])->save();
 
                 // Listed but not yet paid: the open list owes less now.
                 Payout::refreshTotals($fresh->payout_id);
 
-                CommissionReversed::dispatch($fresh);
+                if (! $new) {
+                    CommissionReversed::dispatch($fresh);
+                }
             });
         }
+    }
+
+    /**
+     * Give back what a refund took that then failed at the provider.
+     * `$refundedCent` is the running total still refunded, so applying the
+     * same failure twice changes nothing.
+     *
+     * Only what a refund took comes back: a commission cancelled by hand or
+     * charged back stays as it is. The caller leaves out charged-back payments,
+     * since a chargeback after a full refund finds nothing left to mark.
+     *
+     * @param  array<int, array{product: string, kind: string, total_cent: int, share: float}>  $lines
+     * @return int how many commissions got something back
+     */
+    public function restore(int $paymentId, int $paymentAmountCent, int|float $refundedCent, array $lines = []): int
+    {
+        if ($paymentAmountCent <= 0) {
+            return 0;
+        }
+
+        $share = min(1, max(0, $refundedCent / $paymentAmountCent));
+
+        // No longer refunded in full: a sale in the partner's figures again.
+        if ($share < 1) {
+            Referral::query()->acrossBrands()
+                ->where('payment_id', $paymentId)
+                ->whereNotNull('refunded_at')
+                ->update(['refunded_at' => null]);
+        }
+
+        $rows = Commission::query()
+            ->acrossBrands()
+            ->where('payment_id', $paymentId)
+            ->where('kind', '!=', Commission::KIND_CLAWBACK)
+            ->get();
+
+        $restored = 0;
+
+        foreach ($rows as $commission) {
+            // Nothing refunded, or no lines known: the contract has no say.
+            if ($share > 0 && $share < 1 && $lines !== [] && ! $this->contractAsBooked($commission, $lines)) {
+                Log::warning('statamic-affiliates: the contract of a joint-venture commission changed since the sale, so its part of a refund is unknown; nothing was given back. Check it by hand.', [
+                    'payment_id' => $paymentId,
+                    'commission_id' => $commission->getKey(),
+                    'jv_contract_id' => $commission->jv_contract_id,
+                ]);
+
+                continue;
+            }
+
+            $own = $share >= 1 ? 1 : $this->refundedShare($commission, $share, $lines);
+            $target = (int) round($commission->amount_cent * $own);
+
+            $restored += (int) DB::transaction(function () use ($commission, $target): bool {
+                $fresh = Commission::query()->acrossBrands()->lockForUpdate()->find($commission->getKey());
+
+                if ($fresh === null) {
+                    return false;
+                }
+
+                if ($fresh->status === Commission::STATUS_PAID) {
+                    return $this->credit($fresh, $target);
+                }
+
+                $unannounced = $fresh->reason === Commission::REASON_UNANNOUNCED;
+
+                if ((! $unannounced && $fresh->reason !== 'refund') || $target >= $fresh->reversed_cent) {
+                    return false;
+                }
+
+                // Back to where the hold period left it; release() moves on
+                // what became due in the meantime.
+                $open = $fresh->approved_at === null ? Commission::STATUS_PENDING : Commission::STATUS_APPROVED;
+
+                $fresh->forceFill([
+                    'reversed_cent' => $target,
+                    'status' => $fresh->status === Commission::STATUS_REVERSED ? $open : $fresh->status,
+                    'reversed_at' => $target > 0 ? $fresh->reversed_at : null,
+                    'reason' => $target > 0 ? 'refund' : null,
+                ])->save();
+
+                // Listed but not yet paid: the open list owes more now.
+                Payout::refreshTotals($fresh->payout_id);
+
+                if ($unannounced) {
+                    $this->announce($fresh);
+                }
+
+                return true;
+            });
+        }
+
+        return $restored;
     }
 
     /**
@@ -176,15 +320,12 @@ class Ledger
             // ponytail: weighed by today's contract, the row keeps no lines. A
             // contract ended since then falls back to the share of the sale.
             $contract = JvContract::query()->acrossBrands()->find($commission->jv_contract_id);
-            $earned = $back = 0;
+            $weights = $contract === null ? [] : $this->jvWeights($contract, $commission, $lines);
+            $earned = array_sum($weights);
+            $back = 0;
 
-            foreach ($contract === null ? [] : $lines as $line) {
-                if ($contract->covers($line['product'], $commission->sold_at ?? Carbon::now())) {
-                    // The VAT rate is the brand's, as it was when booking.
-                    $weight = Brands::runFor($contract->brand_id, fn () => $this->jvAmount($contract, $line['kind'], $line['total_cent']));
-                    $earned += $weight;
-                    $back += $weight * $line['share'];
-                }
+            foreach ($weights as $id => $weight) {
+                $back += $weight * $lines[$id]['share'];
             }
 
             return $earned > 0 ? $back / $earned : $share;
@@ -196,6 +337,43 @@ class Ledger
         }
 
         return $lines[$commission->payment_item_id]['share'] ?? $share;
+    }
+
+    /**
+     * Whether today's contract still says what this joint-venture commission
+     * was booked for. Untouched since, and it adds up to the booked amount:
+     * the sum alone would accept another product at the same price, the date
+     * alone a changed VAT rate.
+     *
+     * @param  array<int, array{product: string, kind: string, total_cent: int, share: float}>  $lines
+     */
+    protected function contractAsBooked(Commission $commission, array $lines): bool
+    {
+        if ($commission->kind !== Commission::KIND_JV) {
+            return true;
+        }
+
+        $contract = JvContract::query()->acrossBrands()->find($commission->jv_contract_id);
+
+        return $contract?->updated_at !== null && $commission->created_at !== null
+            && $contract->updated_at->lte($commission->created_at)
+            && array_sum($this->jvWeights($contract, $commission, $lines)) === $commission->amount_cent;
+    }
+
+    /**
+     * What each covered line earned under the contract, keyed as `$lines`.
+     *
+     * @param  array<int, array{product: string, kind: string, total_cent: int, share: float}>  $lines
+     * @return array<int, int>
+     */
+    protected function jvWeights(JvContract $contract, Commission $commission, array $lines): array
+    {
+        $covered = array_filter($lines, fn (array $line) => $contract->covers($line['product'], $commission->sold_at ?? Carbon::now()));
+
+        // The VAT rate is the brand's, as it was when booking.
+        return Brands::runFor($contract->brand_id, fn () => array_map(
+            fn (array $line) => $this->jvAmount($contract, $line['kind'], $line['total_cent']), $covered,
+        ));
     }
 
     /**
@@ -212,6 +390,13 @@ class Ledger
         }
 
         $done = DB::transaction(function () use ($commission, $reason): ?Commission {
+            // Match the refund catch-up lock order. Otherwise its repeatable-read
+            // snapshot may predate the manual claw-back even after it waits for us.
+            if ($commission->payment_id !== null && PaymentsBridge::available()) {
+                $payment = PaymentsBridge::PAYMENT;
+                $payment::query()->lockForUpdate()->find($commission->payment_id);
+            }
+
             // Read afresh under a lock: a payout build may have listed the
             // commission since the caller loaded it.
             $fresh = Commission::query()->acrossBrands()->lockForUpdate()->find($commission->getKey());
@@ -561,20 +746,54 @@ class Ledger
      */
     protected function clawBack(Commission $paid, int $target, string $reason): bool
     {
-        $already = (int) Commission::query()->acrossBrands()
-            ->where('reverses_id', $paid->getKey())
-            ->sum('amount_cent');
-
         // Only what went out can come back: a share reversed before the
-        // payout (reversed_cent) was never paid, and what earlier claw-backs
-        // took ($already, negative) is not taken twice.
-        $delta = max(0, $target - $paid->reversed_cent) + $already;
+        // payout (reversed_cent) was never paid, what earlier claw-backs took
+        // (negative) is not taken twice, and what a failed refund gave back
+        // (positive) can be taken again.
+        $delta = $target - $paid->reversed_cent + (int) $this->counterEntries($paid)->sum('amount_cent');
 
         if ($delta <= 0) {
             return false;
         }
 
-        $row = Commission::query()->create([
+        CommissionReversed::dispatch($this->counterEntry($paid, -$delta, $target, $reason));
+
+        return true;
+    }
+
+    /**
+     * The other direction: a refund that failed after the payout becomes a
+     * positive row the next payout list adds.
+     */
+    protected function credit(Commission $paid, int $target): bool
+    {
+        $entries = $this->counterEntries($paid);
+
+        // Cancelled by hand or charged back: that stands, whatever the refund did.
+        if ($entries->contains(fn (Commission $c) => ! in_array($c->reason, ['refund', 'refund_reversed'], true))) {
+            return false;
+        }
+
+        $delta = $paid->reversed_cent - $target - (int) $entries->sum('amount_cent');
+
+        if ($delta <= 0) {
+            return false;
+        }
+
+        $this->counterEntry($paid, $delta, $target, 'refund_reversed');
+
+        return true;
+    }
+
+    /** @return Collection<int, Commission> */
+    protected function counterEntries(Commission $paid): Collection
+    {
+        return Commission::query()->acrossBrands()->where('reverses_id', $paid->getKey())->get();
+    }
+
+    protected function counterEntry(Commission $paid, int $amount, int $target, string $reason): Commission
+    {
+        return Commission::query()->create([
             'brand_id' => $paid->brand_id,
             'partner_id' => $paid->partner_id,
             'payment_id' => $paid->payment_id,
@@ -584,18 +803,15 @@ class Ledger
             'kind' => Commission::KIND_CLAWBACK,
             'product' => $paid->product,
             'base_cent' => 0,
-            'amount_cent' => -$delta,
+            'amount_cent' => $amount,
             'currency' => $paid->currency,
             'status' => Commission::STATUS_APPROVED,
             'approved_at' => now(),
             'available_at' => now(),
             'sold_at' => $paid->sold_at,
             'reason' => $reason,
-            'dedupe_key' => 'clawback:'.$paid->getKey().':'.$target,
+            // Numbered: refund, failure and refund again reach the same target.
+            'dedupe_key' => 'clawback:'.$paid->getKey().':'.$target.':'.$this->counterEntries($paid)->count(),
         ]);
-
-        CommissionReversed::dispatch($row);
-
-        return true;
     }
 }
