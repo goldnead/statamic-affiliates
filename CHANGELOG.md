@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 — 2026-12-22
+
+### Fixed
+
+- Delivery charges earn no commission. Orders with a shipping line paid partners and joint-venture partners a share of the postage, and a fixed commission could be booked against the shipping line.
+- A refunded delivery charge takes no commission back. A refund of goods takes back the full share for those goods. Refunds without line details, made at the provider, are spread evenly as before.
+
+### Upgrading
+
+- No migration. Commissions already booked are not changed.
+
 ## 0.3.0 — 2026-11-30
 
 ### Fixed

@@ -5,6 +5,7 @@ namespace Goldnead\Affiliates\Integrations;
 use Goldnead\Affiliates\Support\Attribution;
 use Goldnead\Affiliates\Support\Ledger;
 use Goldnead\Affiliates\Support\Sale;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -25,6 +26,9 @@ use Throwable;
 class PaymentsBridge
 {
     public const PAYMENT = '\Goldnead\StatamicPayments\Models\Payment';
+
+    /** `PaymentItem::KIND_SHIPPING`, as text: payments may be older or absent. */
+    public const SHIPPING = 'shipping';
 
     public const PAID = '\Goldnead\StatamicPayments\Events\PaymentPaid';
 
@@ -92,7 +96,7 @@ class PaymentsBridge
                 ? $amount
                 : max((int) $payment->getAttribute('refunded_cent'), (int) ($event->amountCent ?? 0));
 
-            app(Ledger::class)->reverse((int) $payment->getKey(), $amount, $refunded, 'refund');
+            app(Ledger::class)->reverse((int) $payment->getKey(), ...self::goodsRefund($payment, $refunded), reason: 'refund');
         } catch (Throwable $e) {
             Log::error('statamic-affiliates: a refund could not be applied to the commissions; run affiliates:book --reverse to catch up.', [
                 'payment_id' => $payment->getKey(),
@@ -148,6 +152,63 @@ class PaymentsBridge
         return is_numeric($id) ? (int) $id : 0;
     }
 
+    /** What the buyer paid for goods: the payment without its delivery charge. */
+    public static function goodsCent(Model $payment): int
+    {
+        return max(0, (int) $payment->getAttribute('amount_cent') - (int) self::shippingItems($payment)
+            ->sum(fn (Model $item) => (int) $item->getAttribute('amount_cent') * max(1, (int) $item->getAttribute('quantity')) - (int) $item->getAttribute('discount_cent')));
+    }
+
+    /**
+     * The goods total and how much of it went back.
+     *
+     * Payments writes down which lines a refund was for. A refunded delivery
+     * charge takes no commission back, refunded goods take back their full
+     * share. A refund without lines (made at the provider) is spread evenly.
+     *
+     * @return array{int, int}
+     */
+    public static function goodsRefund(Model $payment, int $refunded): array
+    {
+        $amount = (int) $payment->getAttribute('amount_cent');
+        $goods = self::goodsCent($payment);
+        $shipping = self::shippingItems($payment)->modelKeys();
+
+        if ($shipping === [] || $goods <= 0 || $refunded >= $amount) {
+            return $goods > 0 ? [$goods, min($goods, $refunded)] : [$amount, $refunded];
+        }
+
+        $onGoods = $onShipping = 0;
+
+        $connection = $payment->getConnection();
+
+        // The columns arrived with payments 1.33, the same release as shipping.
+        if ($connection->getSchemaBuilder()->hasColumns('payment_refunds', ['lines', 'reversed_at'])) {
+            $rows = $connection->table('payment_refunds')->where('payment_id', $payment->getKey())
+                ->whereNull('reversed_at')->whereNotNull('lines')->pluck('lines');
+
+            foreach ($rows as $json) {
+                foreach (json_decode((string) $json, true, flags: JSON_THROW_ON_ERROR) as $line) {
+                    in_array((int) $line['payment_item_id'], $shipping, true)
+                        ? $onShipping += (int) $line['amount_cent']
+                        : $onGoods += (int) $line['amount_cent'];
+                }
+            }
+        }
+
+        $unassigned = max(0, $refunded - $onGoods - $onShipping);
+
+        return [$goods, min($goods, $onGoods + (int) round($unassigned * $goods / $amount))];
+    }
+
+    /** @return Collection<int, Model> */
+    protected static function shippingItems(Model $payment): Collection
+    {
+        return method_exists($payment, 'items')
+            ? $payment->items()->where('kind', self::SHIPPING)->get()
+            : new Collection;
+    }
+
     /** The paid payment as the ledger reads it. */
     public static function sale(Model $payment): Sale
     {
@@ -185,6 +246,11 @@ class PaymentsBridge
 
         if (method_exists($payment, 'items')) {
             foreach ($payment->items()->get() as $item) {
+                // Delivery is passed on at cost, nobody earns a share of it.
+                if ($item->getAttribute('kind') === self::SHIPPING) {
+                    continue;
+                }
+
                 $total = (int) $item->getAttribute('amount_cent') * max(1, (int) $item->getAttribute('quantity'))
                     - (int) $item->getAttribute('discount_cent');
 
@@ -202,7 +268,7 @@ class PaymentsBridge
                 'id' => null,
                 'product' => (string) $payment->getAttribute('product'),
                 'kind' => 'primary',
-                'total_cent' => (int) $payment->getAttribute('amount_cent'),
+                'total_cent' => self::goodsCent($payment),
             ];
         }
 
@@ -214,7 +280,7 @@ class PaymentsBridge
             role: $role,
             originPaymentId: $origin,
             product: (string) $payment->getAttribute('product'),
-            amountCent: (int) $payment->getAttribute('amount_cent'),
+            amountCent: self::goodsCent($payment),
             currency: mb_strtoupper((string) ($payment->getAttribute('currency') ?: 'EUR')),
             email: is_string($payment->getAttribute('email')) ? $payment->getAttribute('email') : null,
             couponCode: is_string($coupon) && $coupon !== '' ? $coupon : null,

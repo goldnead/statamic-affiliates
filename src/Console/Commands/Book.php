@@ -49,7 +49,7 @@ class Book extends Command
                 return self::FAILURE;
             }
 
-            $ledger->reverse((int) $payment->getKey(), $amount, $given, $chargedBack ? 'chargeback' : 'refund');
+            $ledger->reverse((int) $payment->getKey(), ...PaymentsBridge::goodsRefund($payment, $given), reason: $chargedBack ? 'chargeback' : 'refund');
 
             $this->info('Commissions reversed for '.$given.' of '.$amount.' cent.');
 
@@ -69,7 +69,7 @@ class Book extends Command
         // A part-refunded payment is booked in full first, then the refunded
         // share is taken back, so the ledger matches the payment.
         if ($refunded > 0) {
-            $ledger->reverse((int) $payment->getKey(), $amount, $refunded, 'refund');
+            $ledger->reverse((int) $payment->getKey(), ...PaymentsBridge::goodsRefund($payment, $refunded), reason: 'refund');
         }
 
         $this->info(count($booked).' commission(s) booked.');
