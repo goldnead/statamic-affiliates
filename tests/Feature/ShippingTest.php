@@ -124,6 +124,20 @@ it('takes back the commission of the line that was refunded, not an average', fu
         ->and($left(['jv_contract_id' => $jv->id]))->toBe(5000);
 });
 
+it('takes back from a joint venture exactly what the line had earned', function () {
+    JvContract::query()->create(['partner_id' => $this->makePartner()->id, 'name' => 'JV', 'products' => [], 'percent' => 10]);
+    $payment = $this->makePayment(['amount_cent' => 3014], [
+        ['product' => 'a', 'amount_cent' => 1004, 'kind' => PaymentItem::KIND_PRIMARY],
+        ['product' => 'b', 'amount_cent' => 1005, 'kind' => PaymentItem::KIND_BUMP],
+        ['product' => 'c', 'amount_cent' => 1005, 'kind' => PaymentItem::KIND_BUMP],
+    ]);
+    $this->pay($payment);
+    expect(Commission::query()->sole()->amount_cent)->toBe(302);
+
+    refundLine($payment, PaymentItem::KIND_PRIMARY, 1004);
+    expect(Commission::query()->sole()->reversed_cent)->toBe(100);
+});
+
 it('pays no fixed commission when only delivery was paid', function (string $role) {
     Rate::query()->create(['product' => 'kurs', 'type' => Rate::TYPE_FIXED, 'amount_cent' => 1000, 'active' => true, 'upsells' => true, 'recurring' => Rate::RECURRING_ALWAYS]);
     $first = $this->makePayment();

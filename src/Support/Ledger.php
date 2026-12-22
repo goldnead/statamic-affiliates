@@ -180,7 +180,7 @@ class Ledger
 
             foreach ($contract === null ? [] : $lines as $line) {
                 if ($contract->covers($line['product'], $commission->sold_at ?? Carbon::now())) {
-                    $weight = $line['total_cent'] * (float) ($line['kind'] === 'bump' ? $contract->bump_percent ?? $contract->percent : $contract->percent);
+                    $weight = $this->jvAmount($contract, $line['kind'], $line['total_cent']);
                     $earned += $weight;
                     $back += $weight * $line['share'];
                 }
@@ -368,15 +368,8 @@ class Ledger
                 continue;
             }
 
-            $percent = match (true) {
-                $sale->role === Sale::ROLE_UPSELL => $contract->upsell_percent ?? $contract->percent,
-                $line['kind'] === 'bump' => $contract->bump_percent ?? $contract->percent,
-                default => $contract->percent,
-            };
-
-            $net = $this->net($line['total_cent']);
-            $base += $net;
-            $amount += (int) round($net * (float) $percent / 100);
+            $base += $this->net($line['total_cent']);
+            $amount += $this->jvAmount($contract, $sale->role === Sale::ROLE_UPSELL ? 'upsell' : $line['kind'], $line['total_cent']);
         }
 
         if ($base === 0) {
@@ -384,6 +377,18 @@ class Ledger
         }
 
         return $this->write($partner, $sale, Commission::KIND_JV, null, $sale->product, $base, $amount, null, $contract, Percent::plain($contract->percent));
+    }
+
+    /** What one line earns a joint-venture partner. Booked and taken back alike. */
+    protected function jvAmount(JvContract $contract, string $kind, int $totalCent): int
+    {
+        $percent = match ($kind) {
+            'upsell' => $contract->upsell_percent,
+            'bump' => $contract->bump_percent,
+            default => null,
+        } ?? $contract->percent;
+
+        return (int) round($this->net($totalCent) * (float) $percent / 100);
     }
 
     /**

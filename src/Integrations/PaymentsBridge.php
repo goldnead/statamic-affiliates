@@ -188,9 +188,11 @@ class PaymentsBridge
 
         $lines = [];
 
-        foreach (self::sale($payment)->lines as $line) {
+        $sale = self::sale($payment);
+
+        foreach ($sale->lines as $line) {
             if ($line['id'] !== null && $line['total_cent'] > 0) {
-                $lines[$line['id']] = [...$line, 'share' => $given($line['total_cent'], $assigned[$line['id']] ?? 0) / $line['total_cent']];
+                $lines[$line['id']] = [...$line, 'kind' => $sale->role === Sale::ROLE_UPSELL ? 'upsell' : $line['kind'], 'share' => $given($line['total_cent'], $assigned[$line['id']] ?? 0) / $line['total_cent']];
             }
         }
 
