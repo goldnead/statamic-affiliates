@@ -4,6 +4,8 @@ use Goldnead\Affiliates\Models\Commission;
 use Goldnead\Affiliates\Models\JvContract;
 use Goldnead\Affiliates\Models\Rate;
 use Goldnead\Affiliates\Models\Referral;
+use Goldnead\BrandContext\Facades\BrandSettings;
+use Goldnead\BrandContext\Models\Brand;
 use Goldnead\StatamicPayments\Events\PaymentRefunded;
 use Goldnead\StatamicPayments\Models\Payment;
 use Goldnead\StatamicPayments\Models\PaymentItem;
@@ -136,6 +138,26 @@ it('takes back from a joint venture exactly what the line had earned', function 
 
     refundLine($payment, PaymentItem::KIND_PRIMARY, 1004);
     expect(Commission::query()->sole()->reversed_cent)->toBe(100);
+});
+
+it('takes back a joint venture at the VAT rate of its brand', function () {
+    config(['brand-context.multi_brand' => true]);
+    $brand = Brand::create(['handle' => 'other', 'name' => 'Other'])->id;
+    app('brand-context')->runFor($brand, function () {
+        BrandSettings::for('affiliates')->save(['commissions.vat_percent' => 20]);
+        JvContract::query()->create(['partner_id' => $this->makePartner()->id, 'name' => 'JV', 'products' => [], 'percent' => 10]);
+    });
+    app('brand-context')->forget();
+
+    $payment = $this->makePayment(['amount_cent' => 2020, 'brand_id' => $brand], [
+        ['product' => 'a', 'amount_cent' => 1006, 'kind' => PaymentItem::KIND_PRIMARY],
+        ['product' => 'b', 'amount_cent' => 1014, 'kind' => PaymentItem::KIND_BUMP],
+    ]);
+    $this->pay($payment);
+    expect(Commission::query()->acrossBrands()->sole()->amount_cent)->toBe(169);
+
+    refundLine($payment, PaymentItem::KIND_PRIMARY, 1006);
+    expect(Commission::query()->acrossBrands()->sole()->reversed_cent)->toBe(84);
 });
 
 it('pays no fixed commission when only delivery was paid', function (string $role) {

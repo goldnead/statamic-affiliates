@@ -180,7 +180,8 @@ class Ledger
 
             foreach ($contract === null ? [] : $lines as $line) {
                 if ($contract->covers($line['product'], $commission->sold_at ?? Carbon::now())) {
-                    $weight = $this->jvAmount($contract, $line['kind'], $line['total_cent']);
+                    // The VAT rate is the brand's, as it was when booking.
+                    $weight = Brands::runFor($contract->brand_id, fn () => $this->jvAmount($contract, $line['kind'], $line['total_cent']));
                     $earned += $weight;
                     $back += $weight * $line['share'];
                 }
