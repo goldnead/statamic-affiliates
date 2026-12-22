@@ -196,9 +196,17 @@ class PaymentsBridge
             }
         }
 
-        $unassigned = max(0, $refunded - $onGoods - $onShipping);
+        $assigned = $onGoods + $onShipping;
 
-        return [$goods, min($goods, $onGoods + (int) round($unassigned * $goods / $amount))];
+        // Nothing assigned: the plain share, not rounded twice.
+        if ($assigned === 0 || $assigned >= $amount) {
+            return $assigned === 0 ? [$amount, $refunded] : [$goods, min($goods, $onGoods)];
+        }
+
+        // The rest falls on what the assigned lines have left over.
+        $rest = max(0, $refunded - $assigned) * max(0, $goods - $onGoods) / ($amount - $assigned);
+
+        return [$goods, min($goods, $onGoods + (int) round($rest))];
     }
 
     /** @return Collection<int, Model> */
@@ -243,6 +251,7 @@ class PaymentsBridge
         }
 
         $lines = [];
+        $shipped = self::shippingItems($payment)->isNotEmpty();
 
         if (method_exists($payment, 'items')) {
             foreach ($payment->items()->get() as $item) {
@@ -254,6 +263,11 @@ class PaymentsBridge
                 $total = (int) $item->getAttribute('amount_cent') * max(1, (int) $item->getAttribute('quantity'))
                     - (int) $item->getAttribute('discount_cent');
 
+                // Only the postage was paid: no sale, so no fixed commission.
+                if ($shipped && $total <= 0) {
+                    continue;
+                }
+
                 $lines[] = [
                     'id' => (int) $item->getKey(),
                     'product' => (string) ($item->getAttribute('product') ?: $payment->getAttribute('product')),
@@ -263,7 +277,7 @@ class PaymentsBridge
             }
         }
 
-        if ($lines === []) {
+        if ($lines === [] && ! $shipped) {
             $lines[] = [
                 'id' => null,
                 'product' => (string) $payment->getAttribute('product'),

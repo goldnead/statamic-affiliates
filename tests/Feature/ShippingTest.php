@@ -1,6 +1,7 @@
 <?php
 
 use Goldnead\Affiliates\Models\Commission;
+use Goldnead\Affiliates\Models\Rate;
 use Goldnead\Affiliates\Models\Referral;
 use Goldnead\StatamicPayments\Events\PaymentRefunded;
 use Goldnead\StatamicPayments\Models\Payment;
@@ -77,4 +78,30 @@ it('reverses by the goods share when booked again by command', function () {
 
     $this->artisan('affiliates:book', ['payment' => $payment->id])->assertSuccessful();
     expect(Commission::query()->sole()->payableCent())->toBe(3000);
+});
+
+it('spreads the rest of a mixed refund over what is still open', function () {
+    $payment = shippedAndPaid($this);
+    refundLine($payment, PaymentItem::KIND_SHIPPING, 1000);
+    refundLine($payment, null, 5000);
+
+    expect(Commission::query()->sole()->payableCent())->toBe(1500);
+});
+
+it('rounds a refund without lines once', function () {
+    refundLine(shippedAndPaid($this), null, 1006);
+
+    expect(Commission::query()->sole()->reversed_cent)->toBe(274);
+});
+
+it('pays no fixed commission when only delivery was paid', function () {
+    Rate::query()->create(['product' => 'kurs', 'type' => Rate::TYPE_FIXED, 'amount_cent' => 1000, 'active' => true]);
+    $payment = $this->makePayment(['amount_cent' => 500], [
+        ['amount_cent' => 5000, 'discount_cent' => 5000],
+        ['product' => 'shipping:dhl', 'name' => 'DHL', 'amount_cent' => 500, 'kind' => PaymentItem::KIND_SHIPPING],
+    ]);
+    Referral::query()->create(['partner_id' => $this->makePartner()->id, 'payment_id' => $payment->id, 'source' => 'link']);
+    $this->pay($payment);
+
+    expect(Commission::query()->count())->toBe(0);
 });
