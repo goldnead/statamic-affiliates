@@ -98,9 +98,12 @@ class Ledger
     /**
      * Take back what a refund or chargeback undid. `$refundedCent` is the
      * running total refunded on the payment, so applying the same refund twice
-     * changes nothing.
+     * changes nothing. `$lines` says how much of each payment item went back,
+     * where that is known.
+     *
+     * @param  array<int, array{product: string, kind: string, total_cent: int, share: float}>  $lines
      */
-    public function reverse(int $paymentId, int $paymentAmountCent, int $refundedCent, string $reason): void
+    public function reverse(int $paymentId, int $paymentAmountCent, int|float $refundedCent, string $reason, array $lines = []): void
     {
         if ($paymentAmountCent <= 0) {
             return;
@@ -123,9 +126,10 @@ class Ledger
             ->get();
 
         foreach ($rows as $commission) {
-            $target = (int) round($commission->amount_cent * $share);
+            $own = $share >= 1 ? 1 : $this->refundedShare($commission, $share, $lines);
+            $target = (int) round($commission->amount_cent * $own);
 
-            DB::transaction(function () use ($commission, $target, $share, $reason): void {
+            DB::transaction(function () use ($commission, $target, $own, $reason): void {
                 $fresh = Commission::query()->acrossBrands()->lockForUpdate()->find($commission->getKey());
 
                 if ($fresh === null) {
@@ -142,7 +146,7 @@ class Ledger
                     return;
                 }
 
-                $full = $share >= 1 || $target >= $fresh->amount_cent;
+                $full = $own >= 1 || $target >= $fresh->amount_cent;
 
                 $fresh->forceFill([
                     'reversed_cent' => min($fresh->amount_cent, $target),
@@ -157,6 +161,41 @@ class Ledger
                 CommissionReversed::dispatch($fresh);
             });
         }
+    }
+
+    /**
+     * How much of what earned this commission went back: its own line where it
+     * has one, the lines its contract covers for a joint venture, the whole
+     * sale otherwise.
+     *
+     * @param  array<int, array{product: string, kind: string, total_cent: int, share: float}>  $lines
+     */
+    protected function refundedShare(Commission $commission, float $share, array $lines): float
+    {
+        if ($commission->kind === Commission::KIND_JV) {
+            // ponytail: weighed by today's contract, the row keeps no lines. A
+            // contract ended since then falls back to the share of the sale.
+            $contract = JvContract::query()->acrossBrands()->find($commission->jv_contract_id);
+            $earned = $back = 0;
+
+            foreach ($contract === null ? [] : $lines as $line) {
+                if ($contract->covers($line['product'], $commission->sold_at ?? Carbon::now())) {
+                    // The VAT rate is the brand's, as it was when booking.
+                    $weight = Brands::runFor($contract->brand_id, fn () => $this->jvAmount($contract, $line['kind'], $line['total_cent']));
+                    $earned += $weight;
+                    $back += $weight * $line['share'];
+                }
+            }
+
+            return $earned > 0 ? $back / $earned : $share;
+        }
+
+        // A fixed commission is for the sale; the line it sits on is only the first.
+        if ($commission->kind === Commission::KIND_SALE && $commission->rate === Rate::TYPE_FIXED) {
+            return $share;
+        }
+
+        return $lines[$commission->payment_item_id]['share'] ?? $share;
     }
 
     /**
@@ -230,6 +269,11 @@ class Ledger
     /** @return list<Commission> */
     protected function bookReferral(Partner $partner, Sale $sale): array
     {
+        // Only the postage was paid. Nothing sold, so no fixed commission either.
+        if ($sale->lines === []) {
+            return [];
+        }
+
         $booked = [];
 
         if ($sale->role === Sale::ROLE_UPSELL) {
@@ -325,15 +369,8 @@ class Ledger
                 continue;
             }
 
-            $percent = match (true) {
-                $sale->role === Sale::ROLE_UPSELL => $contract->upsell_percent ?? $contract->percent,
-                $line['kind'] === 'bump' => $contract->bump_percent ?? $contract->percent,
-                default => $contract->percent,
-            };
-
-            $net = $this->net($line['total_cent']);
-            $base += $net;
-            $amount += (int) round($net * (float) $percent / 100);
+            $base += $this->net($line['total_cent']);
+            $amount += $this->jvAmount($contract, $sale->role === Sale::ROLE_UPSELL ? 'upsell' : $line['kind'], $line['total_cent']);
         }
 
         if ($base === 0) {
@@ -341,6 +378,18 @@ class Ledger
         }
 
         return $this->write($partner, $sale, Commission::KIND_JV, null, $sale->product, $base, $amount, null, $contract, Percent::plain($contract->percent));
+    }
+
+    /** What one line earns a joint-venture partner. Booked and taken back alike. */
+    protected function jvAmount(JvContract $contract, string $kind, int $totalCent): int
+    {
+        $percent = match ($kind) {
+            'upsell' => $contract->upsell_percent,
+            'bump' => $contract->bump_percent,
+            default => null,
+        } ?? $contract->percent;
+
+        return (int) round($this->net($totalCent) * (float) $percent / 100);
     }
 
     /**
