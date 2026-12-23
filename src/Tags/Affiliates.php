@@ -68,7 +68,7 @@ class Affiliates extends Tags
             ->map(fn (Commission $c) => [
                 'id' => $c->id,
                 'kind' => $c->kind,
-                'kind_label' => __('affiliates::cp.kind_'.$c->kind),
+                'kind_label' => $c->kindLabel(),
                 'product' => $c->product,
                 'amount' => Money::format($c->payableCent(), $c->currency),
                 'amount_cent' => $c->payableCent(),

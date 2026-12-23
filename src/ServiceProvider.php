@@ -173,6 +173,10 @@ class ServiceProvider extends AddonServiceProvider
                 Event::listen(ltrim(PaymentsBridge::REFUNDED, '\\'), [PaymentsBridge::class, 'refunded']);
             }
 
+            if (class_exists(PaymentsBridge::REFUND_REVERSED)) {
+                Event::listen(ltrim(PaymentsBridge::REFUND_REVERSED, '\\'), [PaymentsBridge::class, 'refundReversed']);
+            }
+
             if (class_exists(PaymentsBridge::CHARGED_BACK)) {
                 Event::listen(ltrim(PaymentsBridge::CHARGED_BACK, '\\'), [PaymentsBridge::class, 'chargedBack']);
             }

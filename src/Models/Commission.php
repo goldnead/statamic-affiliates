@@ -55,7 +55,10 @@ class Commission extends Model
     /** A joint-venture share. */
     public const KIND_JV = 'jv';
 
-    /** Taking back part of a commission that was already paid out. Negative. */
+    /**
+     * The counter-entry of a commission already paid out: negative for what a
+     * refund takes back, positive for what a failed refund gives back.
+     */
     public const KIND_CLAWBACK = 'clawback';
 
     /** Inside the hold period. */
@@ -68,6 +71,12 @@ class Commission extends Model
 
     /** Refunded or cancelled in full. Earns nothing. */
     public const STATUS_REVERSED = 'reversed';
+
+    /**
+     * Refunded in full before it was booked, so nobody was told of it. Counts
+     * as a refund. No event carries it: it ends when the commission is announced.
+     */
+    public const REASON_UNANNOUNCED = 'refund_unannounced';
 
     protected $table = 'affiliate_commissions';
 
@@ -103,6 +112,13 @@ class Commission extends Model
     public function payableCent(): int
     {
         return $this->amount_cent - $this->reversed_cent;
+    }
+
+    public function kindLabel(): string
+    {
+        $credit = $this->kind === self::KIND_CLAWBACK && $this->amount_cent > 0;
+
+        return (string) __('affiliates::cp.kind_'.($credit ? 'credit' : $this->kind));
     }
 
     /** @return BelongsTo<Partner, $this> */

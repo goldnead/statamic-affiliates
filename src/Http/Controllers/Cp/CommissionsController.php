@@ -74,7 +74,7 @@ class CommissionsController extends CpController
             'url' => $withPartner ? cp_route('affiliates.partners.show', $c->partner_id) : null,
             'partner' => $partner,
             'kind' => $c->kind,
-            'kind_label' => __('affiliates::cp.kind_'.$c->kind).($c->cycle ? ' #'.$c->cycle : ''),
+            'kind_label' => $c->kindLabel().($c->cycle ? ' #'.$c->cycle : ''),
             'product' => $c->product,
             'payment' => '#'.$c->payment_id,
             // A claw-back has no base of its own; it is offset against the

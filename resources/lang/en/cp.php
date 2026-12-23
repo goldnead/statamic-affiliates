@@ -109,6 +109,7 @@ return [
     'kind_upsell' => 'Upsell',
     'kind_jv' => 'JV share',
     'kind_clawback' => 'Clawback',
+    'kind_credit' => 'Credit',
 
     'method_bank' => 'Bank transfer',
     'method_paypal' => 'PayPal',

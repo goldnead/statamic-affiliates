@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.2 — 2026-12-23
+
+### Fixed
+
+- A refund that fails at the provider after it was booked gives the commission back. Before, the partner lost it for good. A commission already paid out gets a positive row (`clawback` with a positive amount, shown as "Credit") the next payout list adds. Commissions cancelled by hand and charged-back payments are not touched. Needs statamic-payments 1.33 or later, which reports the failure.
+- `affiliates:book {payment} --reverse` also catches up a failed refund the listener missed.
+- `affiliates:book` works on the payment as it is, under a lock. A refund, a failed refund or a chargeback arriving while it ran could be overwritten.
+- A refund that reaches the site before the payment is booked is taken off the commission. Before, the partner got the full commission. A payment already refunded in full or charged back earns none: its commission is booked at zero, so a refund that fails later gives it back without a second `PaymentPaid`.
+- The commission mail names what is left after a refund that came first, in the subject and the text. Before, it named the full amount. Nothing left, no mail.
+- `CommissionEarned` is dispatched after the booking and the refund are committed, and carries both (`amount_cent`, `reversed_cent`). A commission booked at zero sends neither `CommissionEarned` nor `CommissionReversed`; it sends `CommissionEarned` if its refund fails later. A listener that throws is logged and no longer stops the ones for the other commissions.
+- A joint-venture commission is not given back in part when its contract was changed, switched off or deleted since the sale: which lines it was for is no longer known. It is logged for a check by hand. Once nothing is refunded any more, it comes back in full.
+
 ## 0.3.1 — 2026-12-22
 
 ### Fixed

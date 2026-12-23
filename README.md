@@ -86,7 +86,9 @@ earn on purchases with their own address unless `commissions.self_referral` is o
 
 A new commission waits `commissions.hold_days` (30) before it is payable. A refund inside that
 time reverses it; a partial refund takes back the same share. A refund or chargeback after the
-commission was paid out becomes a negative row the next payout list deducts.
+commission was paid out becomes a negative row the next payout list deducts. When a refund fails
+at the provider afterwards (statamic-payments 1.33 or later), the commission comes back; after the
+payout as a positive row the next list adds. Commissions cancelled by hand or charged back stay so.
 
 ## Joint ventures
 
@@ -95,6 +97,9 @@ separate percentages for bumps and upsells, whether renewals count, and a term. 
 books a JV share. A JV partner who also sent the buyer through their own link does not earn the
 referral commission on top (`jv.stack_with_referral`, off by default); other partners' referrals
 are booked as usual. Settled and paid like a commission.
+
+When a refund fails while another part of the sale stays refunded, a JV share only comes back if its
+contract is unchanged since the sale. Otherwise nothing is given back and a warning is logged.
 
 A plan switch in statamic-payments (the difference charge, `meta.subscription_change`) counts as a
 renewal of the subscription's first payment and inherits its referral; it is never attributed by

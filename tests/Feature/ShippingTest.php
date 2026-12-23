@@ -1,5 +1,8 @@
 <?php
 
+use Goldnead\Affiliates\Events\CommissionEarned;
+use Goldnead\Affiliates\Events\CommissionReversed;
+use Goldnead\Affiliates\Mail\CommissionEarnedMail;
 use Goldnead\Affiliates\Models\Commission;
 use Goldnead\Affiliates\Models\JvContract;
 use Goldnead\Affiliates\Models\Rate;
@@ -7,9 +10,13 @@ use Goldnead\Affiliates\Models\Referral;
 use Goldnead\BrandContext\Facades\BrandSettings;
 use Goldnead\BrandContext\Models\Brand;
 use Goldnead\StatamicPayments\Events\PaymentRefunded;
+use Goldnead\StatamicPayments\Events\RefundReversed;
 use Goldnead\StatamicPayments\Models\Payment;
 use Goldnead\StatamicPayments\Models\PaymentItem;
+use Goldnead\StatamicPayments\Support\Refunds;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Mail;
 
 // Delivery lines and refunds by line exist since payments 1.33; older versions
 // are supported and have neither.
@@ -42,6 +49,24 @@ function refundLine(Payment $payment, ?string $kind, int $cent): void
     $payment->increment('refunded_cent', $cent);
     PaymentRefunded::dispatch($payment->fresh(), $cent, $payment->refunded_cent >= $payment->amount_cent, $lines);
 }
+
+it('restores the goods commission when only postage remains refunded', function (bool $catchUp) {
+    $payment = shippedAndPaid($this);
+    refundLine($payment, PaymentItem::KIND_SHIPPING, 1000);
+    $refunds = app(Refunds::class);
+    $refunds->record($payment->fresh(), 10000, 'goods-failed');
+    expect(Commission::query()->sole()->reversed_cent)->toBe(3000);
+    if ($catchUp) {
+        Event::fake([RefundReversed::class]);
+    }
+    $refunds->releaseFailed($payment->fresh(), ['id' => 'goods-failed', 'amount' => 10000]);
+    if ($catchUp) {
+        expect(Commission::query()->sole()->reversed_cent)->toBe(3000);
+        $this->artisan('affiliates:book', ['payment' => $payment->id, '--reverse' => true])->assertSuccessful();
+    }
+    expect($payment->fresh()->refunded_cent)->toBe(1000)
+        ->and(Commission::query()->sole()->reversed_cent)->toBe(0);
+})->with([false, true]);
 
 it('pays no commission on delivery', function () {
     shippedAndPaid($this);
@@ -181,3 +206,78 @@ it('pays no fixed commission when only delivery was paid', function (string $rol
     $this->pay($payment);
     expect(Commission::query()->count())->toBe(0);
 })->with(['first', 'upsell', 'cycle']);
+
+it('takes back only refunded goods when the refund came before the booking', function (?string $kind, int $cent, int $left) {
+    $payment = $this->makePayment(['amount_cent' => 11000], [
+        [],
+        ['product' => 'shipping:dhl', 'name' => 'DHL', 'amount_cent' => 1000, 'kind' => PaymentItem::KIND_SHIPPING],
+    ]);
+    Referral::query()->create(['partner_id' => $this->makePartner()->id, 'payment_id' => $payment->id, 'source' => 'link']);
+    refundLine($payment, $kind, $cent);
+
+    $this->pay($payment);
+    $this->pay($payment);
+
+    expect(Commission::query()->sole()->payableCent())->toBe($left);
+})->with([
+    // As text: the file is read before the skip above, and older payments lack the constant.
+    'delivery only' => ['shipping', 1000, 3000],
+    'half the goods' => [PaymentItem::KIND_PRIMARY, 5000, 1500],
+    'all goods, delivery kept' => [PaymentItem::KIND_PRIMARY, 10000, 0],
+    'without lines' => [null, 5500, 1500],
+]);
+
+it('mails nothing when only the postage is left, and the sale once the refund failed', function () {
+    Mail::fake();
+    $events = [];
+    Event::listen([CommissionEarned::class, CommissionReversed::class], function (object $e) use (&$events): void {
+        $events[] = $e::class;
+    });
+    $payment = $this->makePayment(['amount_cent' => 11000], [
+        [],
+        ['product' => 'shipping:dhl', 'name' => 'DHL', 'amount_cent' => 1000, 'kind' => PaymentItem::KIND_SHIPPING],
+    ]);
+    Referral::query()->create(['partner_id' => $this->makePartner()->id, 'payment_id' => $payment->id, 'source' => 'link']);
+    // Without payments' own quote: this test is about what the ledger does.
+    refundLine($payment, PaymentItem::KIND_PRIMARY, 10000);
+
+    $this->pay($payment);
+
+    expect(Commission::query()->sole()->payableCent())->toBe(0)->and($events)->toBe([]);
+    Mail::assertNothingSent();
+
+    $reference = DB::table('payment_refunds')->where('payment_id', $payment->id)->value('reference');
+    app(Refunds::class)->releaseFailed($payment->fresh(), ['id' => $reference, 'amount' => 10000]);
+
+    expect(Commission::query()->sole()->payableCent())->toBe(3000)->and($events)->toBe([CommissionEarned::class]);
+    Mail::assertSent(CommissionEarnedMail::class, 1);
+    Mail::assertSent(CommissionEarnedMail::class, fn ($mail) => preg_match('/30[.,]00/', $mail->envelope()->subject) === 1);
+});
+
+it('mails only the line that still earns something', function () {
+    Mail::fake();
+    $payment = $this->makePayment(['amount_cent' => 14000], [[], ['product' => 'buch', 'name' => 'Buch', 'amount_cent' => 4000]]);
+    Referral::query()->create(['partner_id' => $this->makePartner()->id, 'payment_id' => $payment->id, 'source' => 'link']);
+    refundLine($payment, PaymentItem::KIND_PRIMARY, 10000);
+
+    $this->pay($payment);
+
+    expect(Commission::query()->count())->toBe(2);
+    Mail::assertSent(CommissionEarnedMail::class, 1);
+    Mail::assertSent(CommissionEarnedMail::class, fn ($mail) => preg_match('/12[.,]00/', $mail->envelope()->subject) === 1);
+});
+
+it('takes back a joint-venture share by line when the refund came before the booking', function () {
+    JvContract::query()->create(['partner_id' => $this->makePartner()->id, 'name' => 'JV', 'products' => ['kurs'], 'percent' => 50, 'active' => true]);
+    $payment = $this->makePayment(['amount_cent' => 20000], [[], ['product' => 'buch', 'name' => 'Buch', 'kind' => 'bump']]);
+
+    // The contract does not cover the book.
+    refundLine($payment, 'bump', 10000);
+    $this->pay($payment);
+    expect(Commission::query()->sole()->payableCent())->toBe(5000);
+
+    Commission::query()->delete();
+    refundLine($payment, PaymentItem::KIND_PRIMARY, 5000);
+    $this->pay($payment);
+    expect(Commission::query()->sole()->payableCent())->toBe(2500);
+});
