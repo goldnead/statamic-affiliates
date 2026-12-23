@@ -10,6 +10,7 @@ use Goldnead\Affiliates\Models\Referral;
 use Goldnead\BrandContext\Facades\BrandSettings;
 use Goldnead\BrandContext\Models\Brand;
 use Goldnead\StatamicPayments\Events\PaymentRefunded;
+use Goldnead\StatamicPayments\Events\RefundReversed;
 use Goldnead\StatamicPayments\Models\Payment;
 use Goldnead\StatamicPayments\Models\PaymentItem;
 use Goldnead\StatamicPayments\Support\Refunds;
@@ -52,11 +53,11 @@ function refundLine(Payment $payment, ?string $kind, int $cent): void
 it('restores the goods commission when only postage remains refunded', function (bool $catchUp) {
     $payment = shippedAndPaid($this);
     refundLine($payment, PaymentItem::KIND_SHIPPING, 1000);
-    $refunds = app(\Goldnead\StatamicPayments\Support\Refunds::class);
+    $refunds = app(Refunds::class);
     $refunds->record($payment->fresh(), 10000, 'goods-failed');
     expect(Commission::query()->sole()->reversed_cent)->toBe(3000);
     if ($catchUp) {
-        \Illuminate\Support\Facades\Event::fake([\Goldnead\StatamicPayments\Events\RefundReversed::class]);
+        Event::fake([RefundReversed::class]);
     }
     $refunds->releaseFailed($payment->fresh(), ['id' => 'goods-failed', 'amount' => 10000]);
     if ($catchUp) {
@@ -219,7 +220,8 @@ it('takes back only refunded goods when the refund came before the booking', fun
 
     expect(Commission::query()->sole()->payableCent())->toBe($left);
 })->with([
-    'delivery only' => [PaymentItem::KIND_SHIPPING, 1000, 3000],
+    // As text: the file is read before the skip above, and older payments lack the constant.
+    'delivery only' => ['shipping', 1000, 3000],
     'half the goods' => [PaymentItem::KIND_PRIMARY, 5000, 1500],
     'all goods, delivery kept' => [PaymentItem::KIND_PRIMARY, 10000, 0],
     'without lines' => [null, 5500, 1500],
