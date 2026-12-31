@@ -76,7 +76,8 @@ class CommissionsController extends CpController
             'kind' => $c->kind,
             'kind_label' => $c->kindLabel().($c->cycle ? ' #'.$c->cycle : ''),
             'product' => $c->product,
-            'payment' => '#'.$c->payment_id,
+            // 0: a difference carried over from a payout list, not from a sale.
+            'payment' => $c->payment_id ? '#'.$c->payment_id : '—',
             // A claw-back has no base of its own; it is offset against the
             // next payout, and says so instead of showing "0,00 €".
             'base' => $c->kind === Commission::KIND_CLAWBACK ? '—' : Money::format($c->base_cent, $c->currency),

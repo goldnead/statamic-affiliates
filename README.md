@@ -112,7 +112,10 @@ currency; partners below `payouts.minimum_cent` wait for the next list. Export t
 CSV (semicolon, UTF-8 with BOM; names are escaped against spreadsheet formulas), pay, and mark each
 line as paid. A refund or a cancellation between creating the list and marking it paid recomputes
 the open line; marking it paid sums it afresh, and the CSV carries that sum. A refund after the
-payout takes back exactly what went out. CSV amounts use a decimal comma in German.
+payout takes back exactly what went out. The first CSV export fixes a line's sum: later exports say the
+same, and the line is no longer dissolved. When its value changes afterwards, marking it paid books the
+exported sum and carries the difference, plus or minus, to the next list. So transfer what was
+exported. CSV amounts use a decimal comma in German.
 
 Payout details (IBAN, PayPal address) are stored encrypted and shown in the Control Panel only to
 users with `manage affiliate payouts`; others see a masked line.

@@ -146,7 +146,7 @@ class PartnersController extends CpController
         $payouts = $model->payouts()->orderByDesc('id')->limit(50)->get()->map(fn (Payout $p) => [
             'id' => $p->id,
             'reference' => $p->reference,
-            'amount' => Money::format($p->amount_cent, $p->currency),
+            'amount' => Money::format($p->exported_cent ?? $p->amount_cent, $p->currency),
             'status' => $p->status,
             'status_label' => __('affiliates::cp.payout_'.$p->status),
             'created_at' => $p->created_at?->toIso8601String(),

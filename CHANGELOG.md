@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A payout list whose sum changed between the CSV export and "mark as paid" was marked paid in full, although the old sum had been transferred. The first export now fixes the sum of a list: later exports repeat it, the list is not dissolved any more, and the difference is carried to the next list as its own row, in either direction.
+
+### Upgrading
+
+- Run `php artisan migrate`: `affiliate_payouts` gets `exported_at` and `exported_cent`. Lists exported before the update carry no recorded sum; mark those already transferred as paid before further refunds come in.
+
 ## 0.3.2 — 2026-12-23
 
 ### Fixed

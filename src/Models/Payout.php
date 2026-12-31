@@ -22,6 +22,8 @@ use Illuminate\Support\Carbon;
  * @property string $status
  * @property string $reference
  * @property Carbon|null $paid_at
+ * @property Carbon|null $exported_at
+ * @property int|null $exported_cent
  * @property Carbon|null $created_at
  */
 class Payout extends Model
@@ -42,6 +44,8 @@ class Payout extends Model
             'amount_cent' => 'integer',
             'commission_count' => 'integer',
             'paid_at' => 'datetime',
+            'exported_at' => 'datetime',
+            'exported_cent' => 'integer',
         ];
     }
 
@@ -60,16 +64,21 @@ class Payout extends Model
             return;
         }
 
-        $payout = static::query()->acrossBrands()->find($payoutId);
+        // Locked, so an export running alongside cannot be overlooked below.
+        $payout = static::query()->acrossBrands()->lockForUpdate()->find($payoutId);
 
         if ($payout === null || $payout->status !== self::STATUS_OPEN) {
             return;
         }
 
-        Commission::query()->acrossBrands()
-            ->where('payout_id', $payout->getKey())
-            ->where('status', Commission::STATUS_REVERSED)
-            ->update(['payout_id' => null]);
+        // A reversed row leaves the list, unless the list was exported: a
+        // refund that fails would otherwise list it a second time.
+        if ($payout->exported_cent === null) {
+            Commission::query()->acrossBrands()
+                ->where('payout_id', $payout->getKey())
+                ->where('status', Commission::STATUS_REVERSED)
+                ->update(['payout_id' => null]);
+        }
 
         $rows = Commission::query()->acrossBrands()->where('payout_id', $payout->getKey())->get();
         $total = (int) $rows->sum(fn (Commission $c) => $c->payableCent());
@@ -80,7 +89,9 @@ class Payout extends Model
         // list marked "paid" books money that never moved.
         $minimum = max(0, (int) Brands::runFor($payout->brand_id, fn () => config('affiliates.payouts.minimum_cent', 5000)));
 
-        if ($rows->isEmpty() || $total <= 0 || $total < $minimum) {
+        // An exported list stays, whatever is left on it: that money may be
+        // gone already, and dissolving would pay the remainder a second time.
+        if ($payout->exported_cent === null && ($rows->isEmpty() || $total <= 0 || $total < $minimum)) {
             Commission::query()->acrossBrands()
                 ->where('payout_id', $payout->getKey())
                 ->update(['payout_id' => null]);
@@ -92,7 +103,7 @@ class Payout extends Model
 
         $payout->forceFill([
             'amount_cent' => $total,
-            'commission_count' => $rows->count(),
+            'commission_count' => $rows->where('status', '!=', Commission::STATUS_REVERSED)->count(),
         ])->save();
     }
 

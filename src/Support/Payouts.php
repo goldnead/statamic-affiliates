@@ -150,29 +150,83 @@ class Payouts
             return $payout;
         }
 
-        // Summed afresh: what the list owes is what its commissions are worth
-        // now, not what they were worth when the list was made.
-        Payout::refreshTotals($payout->getKey());
+        return DB::transaction(function () use ($payout): ?Payout {
+            // Commission rows first, then the list: the order a refund locks in.
+            Commission::query()->acrossBrands()->where('payout_id', $payout->getKey())->lockForUpdate()->get();
 
-        $payout = Payout::query()->acrossBrands()->find($payout->getKey());
+            // Summed afresh: what the list owes is what its commissions are worth
+            // now, not what they were worth when the list was made.
+            Payout::refreshTotals($payout->getKey());
 
-        // Only money that actually goes out can be marked as gone out.
-        if ($payout === null || $payout->amount_cent <= 0) {
-            return null;
-        }
+            $payout = Payout::query()->acrossBrands()->lockForUpdate()->find($payout->getKey());
 
-        DB::transaction(function () use ($payout): void {
+            if ($payout === null || $payout->status === Payout::STATUS_PAID) {
+                return $payout;
+            }
+
+            // Only money that actually goes out can be marked as gone out.
+            if (($payout->exported_cent ?? $payout->amount_cent) <= 0) {
+                return null;
+            }
+
             $now = Carbon::now();
+            $moved = $payout->exported_cent === null ? 0 : $payout->amount_cent - $payout->exported_cent;
 
-            $payout->forceFill(['status' => Payout::STATUS_PAID, 'paid_at' => $now])->save();
+            $payout->forceFill([
+                'status' => Payout::STATUS_PAID,
+                'paid_at' => $now,
+                // What was transferred, not what the rows are worth by now.
+                'amount_cent' => $payout->amount_cent - $moved,
+            ])->save();
 
             Commission::query()
                 ->where('payout_id', $payout->getKey())
                 ->where('status', Commission::STATUS_APPROVED)
                 ->update(['status' => Commission::STATUS_PAID, 'updated_at' => $now]);
-        });
 
-        return $payout;
+            // Rows an exported list kept although fully refunded; the carry-over
+            // below takes their money back, so they are free again.
+            Commission::query()->acrossBrands()
+                ->where('payout_id', $payout->getKey())
+                ->where('status', Commission::STATUS_REVERSED)
+                ->update(['payout_id' => null]);
+
+            if ($moved !== 0) {
+                $this->carryOver($payout, $moved);
+            }
+
+            return $payout;
+        });
+    }
+
+    /**
+     * The sum moved after the CSV left: the difference goes to the next list.
+     * Two rows, so that what counts as paid stays what was transferred: one on
+     * this list taking the difference back, one unlisted carrying it on.
+     */
+    protected function carryOver(Payout $payout, int $moved): void
+    {
+        $now = Carbon::now();
+
+        foreach (['paid' => -$moved, 'carry' => $moved] as $side => $amount) {
+            Commission::query()->create([
+                'brand_id' => $payout->brand_id,
+                'partner_id' => $payout->partner_id,
+                // Belongs to the list, not to one sale.
+                'payment_id' => 0,
+                'kind' => Commission::KIND_CLAWBACK,
+                'base_cent' => 0,
+                'amount_cent' => $amount,
+                'currency' => $payout->currency,
+                'status' => $side === 'paid' ? Commission::STATUS_PAID : Commission::STATUS_APPROVED,
+                'payout_id' => $side === 'paid' ? $payout->getKey() : null,
+                'sold_at' => $now,
+                'available_at' => $now,
+                'approved_at' => $now,
+                'reason' => 'changed_after_export',
+                'dedupe_key' => 'export:'.$payout->getKey().':'.$side,
+            ]);
+        }
     }
 
     /**
@@ -205,6 +259,23 @@ class Payouts
         ], ';', '"', '\\');
 
         foreach ($payouts as $payout) {
+            // The first export fixes the sum. Every later file says the same,
+            // so whichever of them is transferred, the books match it.
+            if ($payout->status === Payout::STATUS_OPEN) {
+                $list = Payout::query()->acrossBrands()->whereKey($payout->getKey());
+
+                (clone $list)->whereNull('exported_cent')->update(['exported_at' => Carbon::now(), 'exported_cent' => DB::raw('amount_cent')]);
+                $fixed = $list->value('exported_cent');
+
+                // Dissolved in the meantime: nothing to pay, no line.
+                if ($fixed === null) {
+                    continue;
+                }
+
+                $payout->exported_cent = (int) $fixed;
+                $payout->syncOriginalAttribute('exported_cent');
+            }
+
             $partner = Partner::query()->acrossBrands()->find($payout->partner_id);
 
             if ($partner === null) {
@@ -220,7 +291,7 @@ class Payouts
                 $partner?->email,
                 $partner?->payout_method ? __('affiliates::cp.method_'.$partner->payout_method) : '',
                 str_replace(["\r\n", "\n", "\r"], ' ', (string) $partner?->payout_details),
-                Money::decimal($payout->amount_cent),
+                Money::decimal($payout->exported_cent ?? $payout->amount_cent),
                 $payout->currency,
                 $payout->commission_count,
                 __('affiliates::cp.payout_'.$payout->status),
