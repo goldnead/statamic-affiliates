@@ -20,6 +20,11 @@ return new class extends Migration
 
     public function down(): void
     {
+        // A rollback may find the table already gone.
+        if (! Schema::hasTable('affiliate_payouts')) {
+            return;
+        }
+
         Schema::table('affiliate_payouts', function (Blueprint $table) {
             $table->dropColumn(['exported_at', 'exported_cent']);
         });
