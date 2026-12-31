@@ -184,6 +184,13 @@ class Payouts
                 ->where('status', Commission::STATUS_APPROVED)
                 ->update(['status' => Commission::STATUS_PAID, 'updated_at' => $now]);
 
+            // Rows an exported list kept although fully refunded; the carry-over
+            // below takes their money back, so they are free again.
+            Commission::query()->acrossBrands()
+                ->where('payout_id', $payout->getKey())
+                ->where('status', Commission::STATUS_REVERSED)
+                ->update(['payout_id' => null]);
+
             if ($moved !== 0) {
                 $this->carryOver($payout, $moved);
             }
@@ -258,7 +265,14 @@ class Payouts
                 $list = Payout::query()->acrossBrands()->whereKey($payout->getKey());
 
                 (clone $list)->whereNull('exported_cent')->update(['exported_at' => Carbon::now(), 'exported_cent' => DB::raw('amount_cent')]);
-                $payout->exported_cent = (int) $list->value('exported_cent');
+                $fixed = $list->value('exported_cent');
+
+                // Dissolved in the meantime: nothing to pay, no line.
+                if ($fixed === null) {
+                    continue;
+                }
+
+                $payout->exported_cent = (int) $fixed;
                 $payout->syncOriginalAttribute('exported_cent');
             }
 

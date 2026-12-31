@@ -64,16 +64,21 @@ class Payout extends Model
             return;
         }
 
-        $payout = static::query()->acrossBrands()->find($payoutId);
+        // Locked, so an export running alongside cannot be overlooked below.
+        $payout = static::query()->acrossBrands()->lockForUpdate()->find($payoutId);
 
         if ($payout === null || $payout->status !== self::STATUS_OPEN) {
             return;
         }
 
-        Commission::query()->acrossBrands()
-            ->where('payout_id', $payout->getKey())
-            ->where('status', Commission::STATUS_REVERSED)
-            ->update(['payout_id' => null]);
+        // A reversed row leaves the list, unless the list was exported: a
+        // refund that fails would otherwise list it a second time.
+        if ($payout->exported_cent === null) {
+            Commission::query()->acrossBrands()
+                ->where('payout_id', $payout->getKey())
+                ->where('status', Commission::STATUS_REVERSED)
+                ->update(['payout_id' => null]);
+        }
 
         $rows = Commission::query()->acrossBrands()->where('payout_id', $payout->getKey())->get();
         $total = (int) $rows->sum(fn (Commission $c) => $c->payableCent());
@@ -98,7 +103,7 @@ class Payout extends Model
 
         $payout->forceFill([
             'amount_cent' => $total,
-            'commission_count' => $rows->count(),
+            'commission_count' => $rows->where('status', '!=', Commission::STATUS_REVERSED)->count(),
         ])->save();
     }
 

@@ -49,7 +49,7 @@ class PayoutsController extends CpController
                 // Name and payment route in one cell, the paid date in the
                 // badge: six columns, so the row menu stays on screen at 1440 px.
                 'partner' => $name.' · '.($partner?->payout_method ? __('affiliates::cp.method_'.$partner->payout_method) : __('affiliates::cp.method_missing')),
-                'amount' => Money::format($p->amount_cent, $p->currency),
+                'amount' => Money::format($p->exported_cent ?? $p->amount_cent, $p->currency),
                 'commission_count' => $p->commission_count,
                 'status' => $p->status,
                 'status_label' => $p->paid_at !== null

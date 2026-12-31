@@ -104,6 +104,28 @@ it('says the same sum in every export of a list, so any of the files can be paid
         ->and(books())->toBe(['paid' => 3000, 'open' => -1500]);
 });
 
+it('never lists a commission twice when the refund fails before the list is marked', function () {
+    $payout = exportList();
+    app(Refunds::class)->record($this->payment->fresh(), 10000, 're_1');
+    app(Refunds::class)->releaseFailed($this->payment->fresh(), ['id' => 're_1', 'amount' => 10000]);
+
+    expect(app(Payouts::class)->build())->toHaveCount(0);
+
+    app(Payouts::class)->markPaid($payout->fresh());
+
+    expect(books())->toBe(['paid' => 3000, 'open' => 0]);
+});
+
+it('evens out when the refund fails after the list was marked', function () {
+    $payout = exportList();
+    app(Refunds::class)->record($this->payment->fresh(), 10000, 're_1');
+    app(Payouts::class)->markPaid($payout->fresh());
+    app(Refunds::class)->releaseFailed($this->payment->fresh(), ['id' => 're_1', 'amount' => 10000]);
+
+    expect(books())->toBe(['paid' => 3000, 'open' => 0])
+        ->and(app(Payouts::class)->build())->toHaveCount(0);
+});
+
 // Decided 29.12.2026: left as it is. Both renewals were paid to the shop, so
 // both earn, even though the limit says one.
 it('keeps both renewals when a refunded one comes back after its place was taken', function () {

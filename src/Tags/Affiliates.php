@@ -96,7 +96,7 @@ class Affiliates extends Tags
             ->get()
             ->map(fn (Payout $p) => [
                 'reference' => $p->reference,
-                'amount' => Money::format($p->amount_cent, $p->currency),
+                'amount' => Money::format($p->exported_cent ?? $p->amount_cent, $p->currency),
                 'status' => $p->status,
                 'status_label' => __('affiliates::cp.payout_'.$p->status),
                 'date' => $p->created_at,
