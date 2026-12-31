@@ -163,16 +163,56 @@ class Payouts
 
         DB::transaction(function () use ($payout): void {
             $now = Carbon::now();
+            $moved = $payout->exported_cent === null ? 0 : $payout->amount_cent - $payout->exported_cent;
 
-            $payout->forceFill(['status' => Payout::STATUS_PAID, 'paid_at' => $now])->save();
+            $payout->forceFill([
+                'status' => Payout::STATUS_PAID,
+                'paid_at' => $now,
+                // What was transferred, not what the rows are worth by now.
+                'amount_cent' => $payout->amount_cent - $moved,
+            ])->save();
 
             Commission::query()
                 ->where('payout_id', $payout->getKey())
                 ->where('status', Commission::STATUS_APPROVED)
                 ->update(['status' => Commission::STATUS_PAID, 'updated_at' => $now]);
+
+            if ($moved !== 0) {
+                $this->carryOver($payout, $moved);
+            }
         });
 
         return $payout;
+    }
+
+    /**
+     * The sum moved after the CSV left: the difference goes to the next list.
+     * Two rows, so that what counts as paid stays what was transferred: one on
+     * this list taking the difference back, one unlisted carrying it on.
+     */
+    protected function carryOver(Payout $payout, int $moved): void
+    {
+        $now = Carbon::now();
+
+        foreach (['paid' => -$moved, 'carry' => $moved] as $side => $amount) {
+            Commission::query()->create([
+                'brand_id' => $payout->brand_id,
+                'partner_id' => $payout->partner_id,
+                // Belongs to the list, not to one sale.
+                'payment_id' => 0,
+                'kind' => Commission::KIND_CLAWBACK,
+                'base_cent' => 0,
+                'amount_cent' => $amount,
+                'currency' => $payout->currency,
+                'status' => $side === 'paid' ? Commission::STATUS_PAID : Commission::STATUS_APPROVED,
+                'payout_id' => $side === 'paid' ? $payout->getKey() : null,
+                'sold_at' => $now,
+                'available_at' => $now,
+                'approved_at' => $now,
+                'reason' => 'changed_after_export',
+                'dedupe_key' => 'export:'.$payout->getKey().':'.$side,
+            ]);
+        }
     }
 
     /**
@@ -227,6 +267,11 @@ class Payouts
                 $payout->created_at?->format('Y-m-d'),
                 $payout->paid_at?->format('Y-m-d'),
             ]), ';', '"', '\\');
+
+            // The latest export is the one that counts.
+            if ($payout->status === Payout::STATUS_OPEN) {
+                $payout->forceFill(['exported_at' => Carbon::now(), 'exported_cent' => $payout->amount_cent])->save();
+            }
         }
 
         rewind($handle);

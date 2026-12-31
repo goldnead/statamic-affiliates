@@ -22,6 +22,8 @@ use Illuminate\Support\Carbon;
  * @property string $status
  * @property string $reference
  * @property Carbon|null $paid_at
+ * @property Carbon|null $exported_at
+ * @property int|null $exported_cent
  * @property Carbon|null $created_at
  */
 class Payout extends Model
@@ -42,6 +44,8 @@ class Payout extends Model
             'amount_cent' => 'integer',
             'commission_count' => 'integer',
             'paid_at' => 'datetime',
+            'exported_at' => 'datetime',
+            'exported_cent' => 'integer',
         ];
     }
 
