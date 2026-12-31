@@ -84,7 +84,9 @@ class Payout extends Model
         // list marked "paid" books money that never moved.
         $minimum = max(0, (int) Brands::runFor($payout->brand_id, fn () => config('affiliates.payouts.minimum_cent', 5000)));
 
-        if ($rows->isEmpty() || $total <= 0 || $total < $minimum) {
+        // An exported list stays, whatever is left on it: that money may be
+        // gone already, and dissolving would pay the remainder a second time.
+        if ($payout->exported_cent === null && ($rows->isEmpty() || $total <= 0 || $total < $minimum)) {
             Commission::query()->acrossBrands()
                 ->where('payout_id', $payout->getKey())
                 ->update(['payout_id' => null]);

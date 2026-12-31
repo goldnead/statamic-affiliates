@@ -64,7 +64,7 @@ class PayoutsController extends CpController
                         'url' => cp_route('affiliates.payouts.paid', $p->id),
                         'method' => 'post',
                         'icon' => 'checkmark',
-                        'confirm' => __('affiliates::cp.mark_paid_confirm', ['amount' => Money::format($p->amount_cent, $p->currency), 'partner' => $name]),
+                        'confirm' => __('affiliates::cp.mark_paid_confirm', ['amount' => Money::format($p->exported_cent ?? $p->amount_cent, $p->currency), 'partner' => $name]),
                     ] : null,
                 ])),
             ];

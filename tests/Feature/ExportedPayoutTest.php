@@ -74,6 +74,36 @@ it('books nothing extra when the sum still matches, or was never exported', func
         ->and(books())->toBe(['paid' => 3000, 'open' => 0]);
 })->with(['exported' => true, 'not exported' => false]);
 
+it('keeps an exported list a refund would otherwise dissolve', function (int $minimum, int $refund, int $open) {
+    $second = $this->makePayment();
+    Referral::query()->create(['partner_id' => $this->partner->id, 'payment_id' => $second->id, 'source' => 'link']);
+    $this->pay($second);
+    config()->set('affiliates.payouts.minimum_cent', $minimum);
+    $payout = exportList();
+
+    app(Refunds::class)->record($this->payment->fresh(), $refund, 're_1');
+    app(Refunds::class)->record($second->fresh(), $refund, 're_2');
+
+    expect(app(Payouts::class)->markPaid($payout->fresh()))->not->toBeNull()
+        ->and($payout->fresh()->amount_cent)->toBe(6000)
+        ->and(books())->toBe(['paid' => 6000, 'open' => $open]);
+})->with([
+    'below the minimum' => [5000, 2500, -1500],
+    'all refunded' => [0, 10000, -6000],
+]);
+
+it('says the same sum in every export of a list, so any of the files can be paid', function () {
+    $payout = exportList();
+    app(Refunds::class)->record($this->payment->fresh(), 5000, 're_1');
+
+    $again = app(Payouts::class)->csv([$payout->fresh()]);
+    app(Payouts::class)->markPaid($payout->fresh());
+
+    expect($again)->toContain('30.00;EUR')
+        ->and($payout->fresh()->amount_cent)->toBe(3000)
+        ->and(books())->toBe(['paid' => 3000, 'open' => -1500]);
+});
+
 // Decided 29.12.2026: left as it is. Both renewals were paid to the shop, so
 // both earn, even though the limit says one.
 it('keeps both renewals when a refunded one comes back after its place was taken', function () {
