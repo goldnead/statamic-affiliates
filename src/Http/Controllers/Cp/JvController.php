@@ -101,9 +101,13 @@ class JvController extends CpController
         return ['saved' => true, 'redirect' => cp_route('affiliates.jv.index')];
     }
 
-    public function edit(int $contract): PublishForm
+    public function edit(int $contract): PublishForm|Response
     {
         Gate::authorize('manage affiliates');
+
+        if ($setup = Setup::guard(__('affiliates::cp.jv'), 'text-formatting-input-signature')) {
+            return $setup;
+        }
 
         $model = JvContract::query()->findOrFail($contract);
 
