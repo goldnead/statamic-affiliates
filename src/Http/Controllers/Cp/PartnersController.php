@@ -93,9 +93,13 @@ class PartnersController extends CpController
         ]);
     }
 
-    public function create(): PublishForm
+    public function create(): PublishForm|Response
     {
         Gate::authorize('manage affiliates');
+
+        if ($setup = Setup::guard(__('affiliates::cp.partners'), 'users')) {
+            return $setup;
+        }
 
         return PublishForm::make(Blueprints::partner(true, $this->seesPayouts()))
             ->title(__('affiliates::cp.create_partner'))

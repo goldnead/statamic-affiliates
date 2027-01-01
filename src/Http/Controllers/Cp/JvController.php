@@ -79,9 +79,13 @@ class JvController extends CpController
         ]);
     }
 
-    public function create(): PublishForm
+    public function create(): PublishForm|Response
     {
         Gate::authorize('manage affiliates');
+
+        if ($setup = Setup::guard(__('affiliates::cp.jv'), 'text-formatting-input-signature')) {
+            return $setup;
+        }
 
         return PublishForm::make(Blueprints::jv())
             ->title(__('affiliates::cp.create_jv'))
