@@ -96,9 +96,13 @@ class RatesController extends CpController
         return ['saved' => true, 'redirect' => cp_route('affiliates.rates.index')];
     }
 
-    public function edit(int $rate): PublishForm
+    public function edit(int $rate): PublishForm|Response
     {
         Gate::authorize('manage affiliates');
+
+        if ($setup = Setup::guard(__('affiliates::cp.rates'), 'shopping-store-discount-percent')) {
+            return $setup;
+        }
 
         $model = Rate::query()->findOrFail($rate);
 

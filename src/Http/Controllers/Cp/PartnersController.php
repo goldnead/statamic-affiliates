@@ -136,6 +136,10 @@ class PartnersController extends CpController
     {
         Gate::authorize('view affiliates');
 
+        if ($setup = Setup::guard(__('affiliates::cp.partners'), 'users')) {
+            return $setup;
+        }
+
         $model = Partner::query()->findOrFail($partner);
         $stats = $this->affiliates->stats($model);
         $canManage = Gate::allows('manage affiliates');
@@ -204,9 +208,13 @@ class PartnersController extends CpController
         ]);
     }
 
-    public function edit(int $partner): PublishForm
+    public function edit(int $partner): PublishForm|Response
     {
         Gate::authorize('manage affiliates');
+
+        if ($setup = Setup::guard(__('affiliates::cp.partners'), 'users')) {
+            return $setup;
+        }
 
         $model = Partner::query()->findOrFail($partner);
 
