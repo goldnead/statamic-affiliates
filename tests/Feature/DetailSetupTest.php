@@ -25,4 +25,7 @@ it('shows the setup screen on a detail page while the tables are missing', funct
     'affiliates.partners.edit',
     'affiliates.rates.edit',
     'affiliates.jv.edit',
+    'affiliates.partners.create',
+    'affiliates.rates.create',
+    'affiliates.jv.create',
 ]);

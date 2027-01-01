@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- The "create partner", "create rate" and "create JV contract" pages showed an HTTP 500 while the migrations had not run. They now show the setup screen.
 - Partner, rate and JV contract detail pages showed an HTTP 500 while the migrations had not run. They now show the same setup screen as the listings.
 - A payout list whose sum changed between the CSV export and "mark as paid" was marked paid in full, although the old sum had been transferred. The first export now fixes the sum of a list: later exports repeat it, the list is not dissolved any more, and the difference is carried to the next list as its own row, in either direction.
 

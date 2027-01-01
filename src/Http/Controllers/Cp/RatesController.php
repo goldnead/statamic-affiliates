@@ -71,9 +71,13 @@ class RatesController extends CpController
         ]);
     }
 
-    public function create(): PublishForm
+    public function create(): PublishForm|Response
     {
         Gate::authorize('manage affiliates');
+
+        if ($setup = Setup::guard(__('affiliates::cp.rates'), 'shopping-store-discount-percent')) {
+            return $setup;
+        }
 
         return PublishForm::make(Blueprints::rate())
             ->title(__('affiliates::cp.create_rate'))
